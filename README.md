@@ -7,7 +7,7 @@ Xcode projects — nothing that can modify your project or execute arbitrary
 code.
 
 I built this because I had a desire to use the full agentic surface that Xcode
-provides. Unfortunately setting up access can be a pain. Worse, my primary uses
+provides. Sadly setting up access can be a pain. Worse, my primary uses
 for AI are as an assistant for code archaeology, and for recommending canonical
 ways to solve problems--but without changing the existing code. Unfortunately
 the agentic environment makes it impossible to prevent an LLM from 'escaping'
@@ -15,7 +15,7 @@ its instructions--sometimes with disasterous results.
 
 So this tool provides the same enviornment an agentic LLM running within Xcode
 would receive--but where writes and modifications are *structurally* prevented:
-tools permitting an LLM to write, modify, compile or execute code is explicitly
+tools permitting an LLM to write, modify, compile or execute code are explicitly
 not exposed.
 
 Built using Qwen 4 (35b-a3b).
