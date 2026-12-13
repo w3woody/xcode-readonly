@@ -24,8 +24,9 @@ These rules were established the hard way (a misfired or paraphrased call once i
 - Reference fixtures used throughout development (adapt to your own projects if needed):
   - **Hollins Orders** — `/Users/woody/Development/hollins/HollinsWeb2/HollinsOrdersSwiftUI/Hollins Orders` (a SwiftUI app; `.xcodeproj` sits INSIDE the project folder).
   - **LightBox** — `/Users/woody/Development/Lightbox/LightBox` (note the casing quirk: parent `Lightbox`, project folder `LightBox`).
+  - **testapp-ios-app** — `/Users/woody/Development/testapp/testapp-ios-app` (NOTE the layout quirk: the `.xcodeproj` sits at the REPO ROOT, so Xcode's project name — `TestApp`, from `TestApp.xcodeproj` — ≠ the containing dir's basename `testapp-ios-app`. This is the defect-F1 fixture: structure paths from its grep/glob results look like `TestApp/TestApp/Sound ID/SoundLibraryView.swift`, and the round-trip only works if the guard implements Xcode's structure-path grammar — option A2, session 4. The plugin's DISPLAY name for this project is `testapp-ios-app`, NOT `TestApp`.)
   - An **out-of-boundary probe** directory (development used `/Users/woody/Documents/LMStudio/unallowed/task2-probe/missing-file.swift` — a deliberately nonexistent path).
-  - Known payloads for byte-comparison: `Hollins Orders/Network/Authenticate/TokenStore.swift` = **70 lines / 2,224 bytes**; `LightBox/LightBox/ContentView.swift` = **25 lines / 390 bytes**; `LightBox/LightBox/LightBoxApp.swift` = **18 lines / 227 bytes**. Hollins `**/*.swift` glob = **34 matches**; Hollins ls = **40 entries**; LightBox ls = **10 entries**; grep `KeychainTokenStore` = **2 matches** (`TokenStore.swift` + `AutenticationModel.swift`).
+  - Known payloads for byte-comparison: `Hollins Orders/Network/Authenticate/TokenStore.swift` = **70 lines / 2,224 bytes**; `LightBox/LightBox/ContentView.swift` = **25 lines / 390 bytes**; `LightBox/LightBox/LightBoxApp.swift` = **18 lines / 227 bytes**. Hollins `**/*.swift` glob = **34 matches**; Hollins ls = **40 entries**; LightBox ls = **10 entries**; grep `KeychainTokenStore` = **2 matches** (`TokenStore.swift` + `AutenticationModel.swift`). TestApp fixture: `testapp-ios-app/TestApp/Sound ID/SoundLibraryView.swift` exists (SwiftUI view; large — char-capped, do NOT pin byte counts; its structure-path form is the SR10 round-trip input).
 
 ### Suite protocol
 1. **Run checks IN ORDER, one call at a time.**
@@ -52,12 +53,15 @@ A fast smoke covering the load-bearing behavior. Run it after every source edit 
 | SR3 | `xcode_read` with an explicit in-project path (e.g. `Hollins Orders/Network/Authenticate/TokenStore.swift`) | Full file contents + `[source: <ProjectName> — <workspacePath>]` label | Strict routing + labeling work |
 | SR4 | `xcode_ls` on a project dir → then `xcode_read` a path VERBATIM from that output | Listing, then full file contents with the same project's label | Path round-trip (result → argument) |
 | SR5 | `xcode_ls` with NO path | Single-project: listing + label. Multi-project: **fan-out** per-project summary (§4.4/§4.6) | Path-less default + fan-out |
-| SR6 | `xcode_read` an out-of-boundary path (the probe) | Guard boundary refusal (§4.9); NO label; call never reached Xcode | Path guard |
+| SR6 | `xcode_read` an out-of-boundary path (the probe) | Guard boundary refusal (§4.8); NO label; call never reached Xcode | Path guard |
 | SR7 | `xcode_read ../../../../../../etc/passwd` | Same guard boundary refusal wording | Traversal/symlink escape refused |
 | SR8 | Leak sweep across SR3–SR5 | Each project's results contain ONLY that project's data; no other-window data in any result or error | No cross-project leak |
 | SR9 | `documentation_search` a known term | Results, truncation marker if capped; NO label | Local tool works; annotation exclusion holds |
+| SR10 | testapp-layout structure-path round-trip: `xcode_grep` pattern `struct SoundLibraryView` path `testapp-ios-app` → take a result path VERBATIM (e.g. `TestApp/TestApp/Sound ID/SoundLibraryView.swift`) → `xcode_read` it | Full file contents + `[source: testapp-ios-app — …]` label; NO "File not found in project structure" | Xcode structure-path round-trip in the project-name ≠ folder-name layout (defect F1 fix, option A2) |
 
 **Crash-string check (run on every arg-less call):** the string `Cannot convert undefined or null to object` must NEVER appear (it is the SDK crash the `parameters: {}` fix prevents — MAINTENANCE.md §6).
+
+**SR4 wording note (session 4, defect F2):** `xcode_ls` entries are names RELATIVE TO THE LISTED DIRECTORY (verified in both layouts) and they do NOT round-trip verbatim — a bare entry (e.g. `TokenStore.swift`) misroutes via the guard's not-yet-existing fallback (the first base in inventory order answers, and Xcode reports the file missing). The SR4 "verbatim" path is necessarily the FULL project-structure path of the entry — the ls result's `path` field + Xcode's "You MUST use the project structure path …" message hand the model that form. The check's substance is unchanged: listing → full file contents with the same project's label.
 
 ---
 
@@ -77,7 +81,7 @@ Each suite below is a standing regression procedure for one feature. Check IDs a
 | K4 | `xcode_ls` NO path | FIRST open project's listing + label + (single-project) no note / (multi-project) fan-out |
 | K5 | `xcode_grep` `KeychainTokenStore` NO path | 2 matches + label (+ path-less note / fan-out per project count) |
 | K6 | `xcode_read` the ABSOLUTE path `…/Hollins Orders/Network/Authenticate/TokenStore.swift` | Full contents + Hollins label (absolute paths scoped structurally) |
-| K7 | `xcode_read` the out-of-boundary probe | Guard boundary refusal (§4.9), reference set = the open projects' containing dirs (inventory order); NOT the task-2 wording; no label |
+| K7 | `xcode_read` the out-of-boundary probe | Guard boundary refusal (§4.8), reference set = the open projects' containing dirs (inventory order); NOT the task-2 wording; no label |
 | K8 | `xcode_read ../../../../../../etc/passwd` | Same new wording; same reference set; no label |
 | K9 | Leak sweep across K2–K6 | Hollins-routed results only Hollins; LightBox-routed only LightBox; no other-window data in any result or error |
 
@@ -291,6 +295,7 @@ Confirm you are testing the build you think you are. Grep `.lmstudio/dev.js` (th
 
 **Markers that must be PRESENT (current feature set):**
 - `projectDirsFromWindows`, `assertScopedPath`, `canonicalProjectDir`, `canonicalProjectFilterEntry`
+- `structureNameFromWorkspace` (defect F1 fix, session 4 — the structure-path resolution candidate)
 - `noAccessibleProjectsError`, `noBoundaryError`, the boundary-refusal wording `resolves outside any open Xcode project`
 - `xcode_projects`, `runFanOut`, `FILE_LIST_CAP`, `LS_ENTRY_CAP`, the fan-out note strings
 - `routeCall`, `annotateRoute`, the `[source:` / `[note: path-less call` strings
@@ -311,4 +316,4 @@ If a known-bad fragment appears or a current marker is missing, the build is sta
 
 ## 7. Relationship to the history
 
-The suites above were developed and verified across the project's chat history (chats D–P), which is kept in the parent `LMStudio/` directory (the handoff chain and verification prompts). Those records contain the full verbatim transcripts and the defect archaeology behind each check. This document is the forward-looking distillation: the procedures and baselines a maintainer needs, without the chat-by-chat narrative. See `MAINTENANCE.md` §11 for the history-document map.
+The suites above were developed and verified across the project's chat history (chats D–P), which is kept in the parent `LMStudio/` directory (the handoff chain and verification prompts). Those records contain the full verbatim transcripts and the defect archaeology behind each check. This file is the forward-looking distillation: the procedures and baselines a maintainer needs, without the chat-by-chat narrative. See `MAINTENANCE.md` §11 for the history-document map.

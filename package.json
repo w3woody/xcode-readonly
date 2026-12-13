@@ -1,19 +1,31 @@
 {
   "name": "lms-plugin-xcode-readonly",
-  "version": "0.1.0",
-  "description": "Read-only, toggle-gated access to Xcode's MCP bridge (xcrun mcpbridge) for LM Studio.",
-  "main": "index.js",
+  "version": "1.0.0",
+  "description": "Read-only, toggle-gated access to Xcode's MCP bridge (xcrun mcpbridge) — as an LM Studio plugin and as a stand-alone stdio MCP server (Goose, MCP Inspector, …).",
+  "main": "dist/index.js",
+  "bin": {
+    "xcode-readonly": "dist/mcp/bin.js"
+  },
+  "files": [
+    "dist",
+    "manifest.json",
+    "README.md",
+    "LICENSE.md"
+  ],
   "scripts": {
+    "build": "tsc",
+    "prepare": "npm run build",
+    "prepack": "npm run build",
     "dev": "lms dev",
     "push": "lms push"
   },
   "license": "MIT",
   "dependencies": {
-    "@lmstudio/sdk": "^1.5.0",
     "@modelcontextprotocol/sdk": "^1.0.0",
     "zod": "3.25.76"
   },
   "devDependencies": {
+    "@lmstudio/sdk": "^1.5.0",
     "@types/node": "^20.14.8",
     "typescript": "^6.0.3"
   }

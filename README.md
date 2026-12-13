@@ -6,6 +6,11 @@ models. The model gets file search/read and Apple-docs search over your open
 Xcode projects — nothing that can modify your project or execute arbitrary
 code.
 
+The same package also doubles as a stand-alone **stdio MCP server** for Goose
+and other MCP clients — one curated core, two entry points. See
+[Stand-alone MCP server](#stand-alone-mcp-server-goose-and-other-stdio-mcp-clients)
+below.
+
 I built this because I had a desire to use the full agentic surface that Xcode
 provides. Sadly setting up access can be a pain. Worse, my primary uses
 for AI are as an assistant for code archaeology, and for recommending canonical
@@ -105,6 +110,127 @@ Then in LM Studio:
 3. Flip on any optional tools you want (build log, test list, …).
 4. Ask something like: *"Where is the network layer defined in this project,
    and which Apple APIs does it use? Verify the APIs with documentation_search."*
+
+## Stand-alone MCP server (Goose and other stdio MCP clients)
+
+The same package runs as a stand-alone **stdio MCP server** — one package,
+two entry points over a shared, client-agnostic core (`src/core/`). The tool
+surface is byte-identical to the LM Studio plugin: the same curated
+read-only allowlist (mutating upstream tools are never registered —
+enforcement by omission), the same path scoping, routing, fan-out, source
+labels, truncation, and error wording. Configuration comes from environment
+variables instead of the sidebar (table below).
+
+```
+LM Studio chat        ── @lmstudio/sdk ──┐
+                                         ├── src/core (shared) ── xcrun mcpbridge ── Xcode
+Goose / any MCP client ── stdio (bin) ───┘
+```
+
+### Requirements
+
+- macOS with **Xcode 26.3+**, your project **open** in Xcode, and
+  **Xcode Settings → Intelligence → Model Context Protocol → "Allow external
+  agents to use Xcode tools"** enabled — the same prerequisites as the plugin
+  path.
+- **Node.js** (for `npx` / `node`).
+- **Goose ≥ 1.63** — Goose ≥ 1.63 opens sessions with a `server/discover`
+  probe; this server answers it with the standard JSON-RPC `-32601` error
+  (no handler registered), which is exactly what makes Goose fall back to the
+  classic `initialize` handshake. *Minimum tested Goose version: **1.63.0**
+  (Phase 5 live verification, 2026-12-13).*
+
+### Install / run
+
+Two distribution routes; both register the server in Goose the same way (UI,
+below).
+
+**Route 1 — npm (the intended distribution for stand-alone MCP users).** The
+package ships a pre-built `dist/` and only the two production dependencies
+(`@modelcontextprotocol/sdk`, `zod`), so consumers need neither the LM Studio
+SDK nor a TypeScript toolchain. *Status: not yet published — the name
+`lms-plugin-xcode-readonly` is confirmed available on npm; publication is a
+maintainer step.* Once published, install it through Node's distribution
+system:
+
+```bash
+# global install → the `xcode-readonly` bin lands on your PATH
+npm install -g lms-plugin-xcode-readonly
+
+# …or run it ad-hoc via npx (the npx cache is TCC-safe):
+npx -y -p lms-plugin-xcode-readonly xcode-readonly
+```
+
+**Route 2 — local tarball deploy (works today, pre-publication; the form used
+throughout Phase 5 verification; TCC-safe by construction):**
+
+```bash
+cd ~/Documents/LMStudio/plugins/xcode-readonly
+npm run build && npm pack            # → lms-plugin-xcode-readonly-1.0.0.tgz
+mkdir -p ~/.local/share/xcode-readonly-mcp
+cd ~/.local/share/xcode-readonly-mcp
+npm install ~/Documents/LMStudio/plugins/xcode-readonly/lms-plugin-xcode-readonly-1.0.0.tgz
+```
+
+**Registering the server in Goose — use the Goose UI (the verified method).**
+Add a stdio extension pointing at the server binary:
+
+- **Type:** `stdio`
+- **Command / Arguments:**
+  - Route 2 (local tarball): command `node`, arguments = the absolute path to
+    `~/.local/share/xcode-readonly-mcp/node_modules/lms-plugin-xcode-readonly/dist/mcp/bin.js`
+  - Route 1 (npm global): command `xcode-readonly`, no arguments
+  - Route 1 (npx): command `npx`, arguments `-y -p lms-plugin-xcode-readonly xcode-readonly`
+
+Confirmed working with **Goose 1.63.0** — the extension connects and lists the
+six core tools.
+
+> **CLI caveat:** an earlier revision of this README suggested
+> `goose mcp add xcode-readonly -- node <bin>`. That CLI syntax did **not**
+> work with Goose 1.63.0; registration was done through the UI instead. If you
+> prefer the CLI, check `goose mcp --help` for your installed version's syntax
+> first.
+
+### TCC placement (macOS)
+
+macOS TCC protects `~/Documents`, `~/Desktop`, and `~/Downloads`. A Goose
+spawned MCP server **inherits Goose's TCC permissions** — without a grant,
+the child gets `EPERM` on protected paths (it cannot even read its own
+script). Deploy the server **outside TCC-protected folders**: the npm/npx
+cache and `~/.local/share` are safe. (The LM Studio plugin path is unaffected
+— it runs inside LM Studio, which has its own grants.)
+
+### Configuration (env vars)
+
+The MCP server reads the same knobs as the sidebar, as environment variables.
+All optional; defaults mirror the plugin defaults exactly — including the
+all-off toggle defaults (a disabled feature's tools are never registered):
+
+| Env var | Equivalent setting | Default |
+|---|---|---|
+| `XCODE_RO_MAX_READ_LINES` | Max read lines | `400` |
+| `XCODE_RO_MAX_RESULT_CHARS` | Max result characters | `12000` |
+| `XCODE_RO_EXCLUDED_PROJECTS` | Excluded projects (`;`-separated) | empty |
+| `XCODE_RO_ALLOWED_PROJECTS` | Allowed projects (`;`-separated) | empty |
+| `XCODE_RO_ENABLE_BUILD_LOG` | Build log access (`1`/`true`/`yes`/`on`) | off |
+| `XCODE_RO_ENABLE_TEST_LIST` | Test list access | off |
+| `XCODE_RO_ENABLE_NAVIGATOR_ISSUES` | Issue navigator access | off |
+| `XCODE_RO_ENABLE_RENDER_PREVIEW` | Render Preview (executes code) | off |
+| `XCODE_RO_SHOW_WINDOW_TOOL` | Show window/tab tool (debug) | off |
+| `XCODE_RO_DEBUG` | runner status + config dump → stderr | off |
+
+Numbers go through the same validation as the plugin (unparsable or
+non-positive → default, silently). A `;` inside a project path is
+unsupported. The plugin-path bridge variables also apply to this server:
+`XCODE_BRIDGE_XCRUN`, `XCODE_BRIDGE_TIMEOUT_MS` (see above).
+
+### Parity notes
+
+- Tool errors are ordinary text content (no MCP `isError`) — exact plugin
+  parity; the runner returns `Error: …` strings and never throws.
+- Truncation markers use the plugin's verbatim wording ("raise 'Max read
+  lines' in the plugin settings…") — deliberate; not branched per client.
+- `stdout` carries JSON-RPC only; all diagnostics go to stderr.
 
 ## Config (sidebar) reference
 

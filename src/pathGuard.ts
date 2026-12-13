@@ -15,7 +15,12 @@ import { dirname, isAbsolute, resolve, sep } from "node:path";
  *   1. absolute paths are canonicalised as-is; relative paths resolve
  *      against the open projects' directories (and, for Xcode's "project
  *      structure" paths, against each directory's PARENT — see
- *      resolveBases below)
+ *      resolveBases below — and, when the caller supplies them, via the
+ *      structure-name candidates of assertScopedPath's `structureNames`
+ *      parameter: Xcode's structure paths are
+ *      "<project name>/<path relative to the containing dir>", which the
+ *      parent base reconstructs ONLY when the project name equals the
+ *      containing dir's basename — defect F1 fix, session 4)
  *   2. canonicalise with realpath (resolves symlinks; falls back to lexical
  *      resolution for paths that don't exist)
  *   3. prefix-check the canonical path against every canonical project dir
@@ -34,7 +39,8 @@ import { dirname, isAbsolute, resolve, sep } from "node:path";
  * the optional `blockedDirs` parameter: open-but-filtered-out project dirs
  * whose paths are refused even when they also lie inside an effective dir
  * (the nested-project case — see the function docblock). With no filters
- * configured both mechanisms are inert and the guard is byte-identical.
+ * configured both mechanisms are inert and the guard behaviour is
+ * byte-identical.
  */
 
 export class PathError extends Error {}
@@ -83,6 +89,27 @@ export function canonicalProjectFilterEntry(input: string): string {
   const trimmed = input.trim().replace(/\/+$/, "");
   const isWorkspace = /\.(xcodeproj|xcworkspace)$/i.test(trimmed);
   return canonical(isWorkspace ? dirname(trimmed) : trimmed);
+}
+
+/**
+ * Xcode's project-STRUCTURE name for a workspace path: the workspace file's
+ * basename minus its `.xcodeproj`/`.xcworkspace` extension (e.g. 'TestApp'
+ * for …/testapp-ios-app/TestApp.xcodeproj). Xcode's file tools RETURN
+ * structure paths of the form
+ *   '<structure name>/<path relative to the workspace's CONTAINING dir>'
+ * (verified live 2026-12-13 via Xcode's own "You MUST use the project
+ * structure path 'X' for this directory" messages + result path fields, on
+ * both open projects) — see assertScopedPath's `structureNames` parameter
+ * and defect F1 (handoff §6 Phase 5).
+ *
+ * NOTE: this is NOT the plugin's DISPLAY name (bridge.ts `projectName()` =
+ * the CONTAINING-DIR basename, e.g. 'testapp-ios-app'). The two differ
+ * whenever the .xcodeproj does not sit inside a folder of its own name —
+ * exactly the layout that broke the structure-path round-trip (F1).
+ */
+export function structureNameFromWorkspace(workspacePath: string): string {
+  const base = workspacePath.replace(/^.*\//, "");
+  return base.replace(/\.(xcodeproj|xcworkspace)$/i, "");
 }
 
 /**
@@ -161,6 +188,16 @@ function noProjectsError(): PathError {
  *      "File not found in project structure" (chat-D step 3 — the roots-era
  *      interim fix; this generalises it from configured roots to open
  *      windows).
+ *
+ * DEFECT F1 LIMITATION (session 4): base 2 reconstructs a structure path
+ * ONLY when the project name equals the containing dir's basename (the
+ * "project inside the project folder" layout). When they differ (project
+ * 'TestApp' in repo folder 'testapp-ios-app'), base 1 DOUBLES the name
+ * segment and base 2 lands outside the project. The `structureNames`
+ * candidates in assertScopedPath close that gap — Xcode's actual grammar is
+ * "<project name>/<relative to the containing dir>", so the correct reading
+ * is: strip the '<structureName>/' prefix, resolve the remainder against the
+ * containing dir.
  */
 function resolveBases(dirs: string[]): string[] {
   const bases: string[] = [...dirs];
@@ -176,7 +213,7 @@ function resolveBases(dirs: string[]): string[] {
  * (canonical) open-project dirs; throws PathError otherwise.
  *
  * `blockedDirs` (optional; §10 items 9/10, chat L) lists canonical project
- * dirs that are OPEN but filtered out of the effective boundary (excluded,
+ * dirs that are OPEN but filtered out of the effective boundary (excluded
  * or not allowed). A candidate inside a blocked dir is refused EVEN WHEN it
  * also lies inside an effective dir — the nested-project case: an excluded
  * `.xcodeproj` living inside an accessible project folder would otherwise
@@ -186,8 +223,37 @@ function resolveBases(dirs: string[]): string[] {
  * returned, never used as the not-yet-existing fallback). With no filters
  * configured the caller passes [] and this parameter is inert — the guard
  * behaviour is byte-identical (the K7/K8 baselines hold).
+ *
+ * `structureNames` (optional; defect F1 fix, session 4 — option A2) is
+ * PARALLEL to `dirs` (same length; null/empty entry = no known structure
+ * name for that dir): each entry is Xcode's project-structure name for that
+ * project (structureNameFromWorkspace — the workspace file's basename minus
+ * .xcodeproj/.xcworkspace, e.g. 'TestApp'). Xcode's file tools RETURN
+ * structure paths '<structureName>/<path relative to the containing dir>',
+ * and the tool descriptions promise they can be passed back verbatim — but
+ * the bases above reconstruct such a path only when the structure name
+ * equals the containing dir's basename. For relative inputs that start with
+ * '<structureName>/', this function additionally tries the Xcode-grammar
+ * reading: strip the prefix, resolve the remainder against the containing
+ * dir. The candidates are tried AFTER the existing bases (A2: zero behavior
+ * change wherever an existing base resolves — the Hollins-style layout hits
+ * the parent base first and is byte-identical) and BEFORE the firstInside
+ * fallback. Same inside/blocked/exists checks as every other candidate:
+ * stripping only removes the project-name segment, so a candidate stays
+ * strictly inside the project dir — no scope widening; traversal/symlink
+ * defenses unchanged. Known accepted ambiguity (A2): when BOTH readings of
+ * an input exist on disk (e.g. 'TestApp/TestApp' where the project dir
+ * contains a nested dir of the same name), the existing bases win the tie-
+ * break; the structure reading loses it. Documented in TESTING.md. Matching
+ * is exact/case-sensitive (Xcode returns structure paths in its own casing;
+ * a case-insensitive match is a possible future refinement).
  */
-export function assertScopedPath(input: string, dirs: string[], blockedDirs: string[] = []): string {
+export function assertScopedPath(
+  input: string,
+  dirs: string[],
+  blockedDirs: string[] = [],
+  structureNames: (string | null)[] = [],
+): string {
   const trimmed = input.trim();
   if (trimmed.length === 0) throw new PathError("Empty path.");
   if (dirs.length === 0) throw noProjectsError();
@@ -202,8 +268,8 @@ export function assertScopedPath(input: string, dirs: string[], blockedDirs: str
   }
 
   // Relative input: try each base in priority order; the first candidate
-  // that EXISTS on disk wins (that disambiguates "relative to the project
-  // dir" from Xcode's "project structure" paths without guessing). If none
+  // that EXISTS on disk wins (that disambiguates "relative to the project dir"
+  // from Xcode's "project structure" paths without guessing). If none
   // of the candidates exist, keep the historical behaviour: the first
   // candidate inside a project dir — so a not-yet-created path still
   // produces the familiar Xcode error instead of a scoping refusal. Every
@@ -217,6 +283,27 @@ export function assertScopedPath(input: string, dirs: string[], blockedDirs: str
     if (existsSync(candidate)) return candidate;
     if (firstInside === null) firstInside = candidate;
   }
+
+  // Xcode structure-path candidates (defect F1 fix, session 4 — option A2;
+  // full rationale in the function docblock and resolveBases' note). Only
+  // relative inputs that start with '<structureName>/' qualify; the
+  // remainder is resolved against that project's CONTAINING dir. Tried
+  // after the existing bases, before the firstInside fallback. A candidate
+  // that does not exist is NOT adopted as firstInside — the historical
+  // not-yet-created-path fallback (the first in-project base candidate)
+  // stands, so a missing file still produces the familiar Xcode error.
+  for (let i = 0; i < dirs.length; i++) {
+    const name = structureNames[i];
+    if (!name) continue;
+    const prefix = `${name}/`;
+    if (!trimmed.startsWith(prefix)) continue;
+    const remainder = trimmed.slice(prefix.length);
+    if (remainder.length === 0) continue;
+    const candidate = canonical(resolve(dirs[i], remainder));
+    if (!isInsideAnyProject(candidate, dirs) || isBlocked(candidate)) continue;
+    if (existsSync(candidate)) return candidate;
+  }
+
   if (firstInside !== null) return firstInside;
 
   throw outsideProjectsError(input, dirs);

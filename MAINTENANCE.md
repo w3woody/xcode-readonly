@@ -67,10 +67,16 @@ Full-file writes have repeatedly introduced silent semantic slips that esbuild c
 
 `src/bridge.ts` `withTimeout` must keep its ORIGINAL form: `let timer` declared outside the executor + `Promise.race([promise, timeout]).finally(() => clearTimeout(timer))`. A rewrite once moved the cleanup inside the executor as `timeout.finally(...)` — a TDZ ReferenceError on every `doCall` that esbuild compiled green. If you touch bridge.ts, diff this function against the backup specifically.
 
+### Packaging & dual entry (Phase 4)
+
+- `npm run build` (tsc) emits `dist/`. `npm pack` (via the `prepack` hook) ships `dist/` + `manifest.json` + docs only — the `files` whitelist is load-bearing because `dist/` is gitignored (without it, the tarball would contain no code).
+- **Entry resolution:** `lms dev`/`lms push` use the generated `.lmstudio/entry.ts` shim → `src/index.ts`. The `main` field is NOT consulted by `lms` (verified against the generated shim — it has always imported `src/index.ts`, even back when `main` pointed at a nonexistent `index.js`). `bin` (`xcode-readonly` → `dist/mcp/bin.js`; tsc preserves the shebang — verified against the installed compiler) is the stand-alone stdio MCP server entry. `src/mcp/server.ts`'s `require.main === module` guard means importing it never auto-starts the server; the bin wrapper calls `main()` explicitly.
+- `@lmstudio/sdk` lives in **devDependencies**: npx consumers only get `dependencies` (@modelcontextprotocol/sdk + zod — everything the MCP path imports). The plugin path still resolves the SDK locally because npm installs devDependencies by default. After ANY package.json change: `npm install` (regenerate `package-lock.json` — LM Studio relies on it), the standing gates (`npx tsc --noEmit`, both self-checks), then `lms dev` reload + fresh chat. The Hub-install path (what `lms push` consumers receive) is the open verification item — handoff §6, Phase 4.
+
 ### Live-test prerequisites
 
 - Xcode running with the test project(s) open; **Settings → Intelligence → Model Context Protocol → "Allow external agents to use Xcode tools"** enabled.
-- Test projects used throughout development: **Hollins Orders** (`/Users/woody/Development/hollins/HollinsWeb2/HollinsOrdersSwiftUI/Hollins Orders`) and **LightBox** (`/Users/woody/Development/Lightbox/LightBox`). `/Users/woody/Documents/LMStudio/unallowed` served as an out-of-boundary probe directory.
+- Test projects used throughout development: **Hollins Orders** (`/Users/woody/Development/hollins/HollinsWeb2/HollinsOrdersSwiftUI/Hollins Orders`) and **LightBox** (`/Users/woody/Development/Lightbox/LightBox`); **testapp-ios-app** (`/Users/woody/Development/testapp/testapp-ios-app`) — the layout where Xcode's project name (`TestApp`, from `TestApp.xcodeproj`) ≠ the containing dir's basename (`testapp-ios-app`); the defect-F1 fixture (structure-path round-trip, §7 fact 3). `/Users/woody/Documents/LMStudio/unallowed` served as an out-of-boundary probe directory.
 - Tab ids (`windowtab-…`) are **session-specific** — they change when Xcode restarts. Never pin them; pin shapes/wordings.
 
 ---
@@ -80,9 +86,11 @@ Full-file writes have repeatedly introduced silent semantic slips that esbuild c
 ```
 plugins/xcode-readonly/
   manifest.json      # {"type":"plugin","runner":"node","owner":"w3woody","name":"xcode-readonly","revision":1}
-  package.json       # @lmstudio/sdk ^1.5.0 · @modelcontextprotocol/sdk ^1.0.0 · zod 3.25.76 (pinned, like zexigh's)
+  package.json       # dual entry: main dist/index.js (LM Studio) · bin dist/mcp/bin.js (stdio MCP server).
+                     # dependencies: @modelcontextprotocol/sdk ^1.0.0 · zod 3.25.76 (pinned, like zexigh's) — everything the MCP path imports.
+                     # devDependencies: @lmstudio/sdk ^1.5.0 (plugin path only) · @types/node · typescript
   tsconfig.json      # strict, module: NodeNext (preserves dynamic import() natively — do not change)
-  README.md          # user-facing docs (config/tool tables, boundary model, troubleshooting)
+  README.md          # user-facing docs (config/tool tables, boundary model, troubleshooting, MCP server section)
   MAINTENANCE.md     # this file — what the code does and why
   TESTING.md         # how to verify it — regression suites + pinned baselines + build-state checks
   src/
@@ -93,24 +101,27 @@ plugins/xcode-readonly/
     pathGuard.ts     # path scoping against the open-projects boundary
     truncate.ts      # head-truncation with explicit markers
     fanOut.ts        # path-less multi-project search with per-project summaries
-    toolsProvider.ts # tool definitions + the run() pipeline + annotations + gating
+    core/            # client-agnostic core (Phase 1): types.ts · util.ts · toolSpecs.ts (the curated tool table) · runner.ts (the run() pipeline)
+    toolsProvider.ts # thin LM Studio adapter: config → core runner → SDK tool() objects
+    mcp/             # stand-alone stdio MCP server (Phases 3–4): server.ts · configEnv.ts · bin.ts (the bin entry)
   .lmstudio/         # GENERATED by lms dev: entry.ts (shim) + dev.js (bundle). Never edit.
   node_modules/
 ```
 
-**Environment variables** (not sidebar): `XCODE_BRIDGE_XCRUN` (default `/usr/bin/xcrun`), `XCODE_BRIDGE_TIMEOUT_MS` (default 45000).
+**Environment variables** (not sidebar): `XCODE_BRIDGE_XCRUN` (default `/usr/bin/xcrun`), `XCODE_BRIDGE_TIMEOUT_MS` (default 45000). The stand-alone MCP server additionally reads the `XCODE_RO_*` variables (README env-var table; parsed by `src/mcp/configEnv.ts`).
 
 ### Per-file responsibility
 
 | File | Does | Why it's shaped this way |
 |---|---|---|
 | `config.ts` | Declares the sidebar schema: `maxReadLines` (400), `maxResultChars` (12000), `excludedProjects`/`allowedProjects` (string arrays, default empty), and 5 booleans (`enableBuildLog`, `enableTestList`, `enableNavigatorIssues`, `enableRenderPreview`, `showWindowTool`). | Per-chat config (LM Studio pattern). The old `allowedProjectRoots` field was **removed** by the boundary pivot (§4) — do not re-add it. Field shapes mirror the zexigh/filesystem plugin, which is known to build against this SDK version. |
-| `toolMap.ts` | Maps model-facing arg names → upstream parameter names via alias candidates (`ARG_ALIASES` + `resolveArg`); holds `SEND_ABSOLUTE_PATHS = true`. | Apple may rename parameters between Xcode point releases (schema drift). Resolution happens at call time against the LIVE cached schema, and drift fails loudly with an error listing what the installed Xcode actually accepts. `SEND_ABSOLUTE_PATHS` is the deliberate addressing scheme (§7 fact 3); the `false` branch (`toProjectRelative`) is the documented escape hatch. |
+| `toolMap.ts` | Maps model-facing arg names → upstream parameter names via alias candidates (`ARG_ALIASES` + `resolveArg`); holds `SEND_ABSOLUTE_PATHS = true`. | Apple may rename parameters between Xcode point releases (schema drift). Resolution happens at call time against the LIVE cached schema, and drift fails loudly with an error listing what the installed Xcode actually accepts. `SEND_ABSOLUTE_PATHS = true` is the deliberate addressing scheme (§7 fact 3); the `false` branch (`toProjectRelative`) is the documented escape hatch. |
 | `bridge.ts` | The persistent MCP client: lazy single-flight connect, `tools/list` cache, `mapArgs()` (alias resolution + strict routing gate + tab injection), `callBridge()`, window inventory (`listWindows` — always fresh), window parsing/sanitization (`extractWindows`/`findWindows`/sanitizers), the matcher (`pathMatches`/`workspaceCandidates`/`normalizeForMatch`/`pickWindowFor`), annotation-only `routeCall()`, the tab-required recovery ladder, `friendlyError()`. | See §5 and §8. This file carries the most accumulated hard-won fixes; treat edits here with the full audit discipline. |
-| `pathGuard.ts` | Path scoping: `canonicalProjectDir()` (the dedupe key), `canonicalProjectFilterEntry()`, `projectDirsFromWindows()`, `assertScopedPath(input, dirs, blockedDirs)`, `toProjectRelative()`, `PathError`. | The boundary is the open projects (§4), not config. Realpath canonicalization + prefix check refuses `..` traversal and symlink escapes. Relative inputs resolve against each project dir THEN each dir's parent (prefer the candidate that exists on disk) — see §7 fact 3 for why. |
+| `pathGuard.ts` | Path scoping: `canonicalProjectDir()` (the dedupe key), `canonicalProjectFilterEntry()`, `structureNameFromWorkspace()`, `projectDirsFromWindows()`, `assertScopedPath(input, dirs, blockedDirs, structureNames)`, `toProjectRelative()`, `PathError`. | The boundary is the open projects (§4), not config. Realpath canonicalization + prefix check refuses `..` traversal and symlink escapes. Relative inputs resolve against each project dir THEN each dir's parent (prefer the candidate that exists on disk) — see §7 fact 3 for why — THEN (defect F1 fix, option A2) via the structure-name candidates: for inputs starting with `<structureName>/` (Xcode's project name = the workspace file's basename minus `.xcodeproj`/`.xcworkspace`, e.g. `TestApp`), strip the prefix and resolve the remainder against the project dir. That is Xcode's structure-path grammar; the parent base reconstructs it ONLY when the structure name equals the containing dir's basename. The candidates run AFTER the existing bases (zero behavior change where a base resolves) and BEFORE the not-yet-existing fallback, under the same inside/blocked/exists checks — no scope widening. |
 | `truncate.ts` | Head-truncation: line cap (reads) + char cap (all), with explicit markers naming the setting to raise. | Context is the scarce resource for small local models. Head-biased because the beginning of a file / first matches usually matter most. |
 | `fanOut.ts` | `runFanOut()`: one upstream call per unique effective project, summarized into a compact per-project map (`FILE_LIST_CAP=10`, `LS_ENTRY_CAP=40`, `FRAGMENT_ERROR_CAP=200`). | Path-less multi-project search: a small local model would otherwise answer from partial data ignoring an "also open" note (§7 fact 8). Reuses `mapArgs`/`callBridge` unchanged — bridge.ts is not touched by fan-out. |
-| `toolsProvider.ts` | Builds the model-facing tool array; `RunSpec` + the `run()` pipeline (§5.2); `annotateRoute()` (source labels + path-less notes); error builders (`noBoundaryError`, `noAccessibleProjectsError`); the ungated `xcode_projects` composite tool; gating assembly. | Enforcement by omission: gated tools are only pushed into the array when their toggle is ON. |
+| `core/` + `toolsProvider.ts` | The client-agnostic core (`toolSpecs.ts` = the curated table; `runner.ts` = the `run()` pipeline + annotations + the boundary report) and the thin LM Studio adapter. | Phase 1 extraction: both frontends consume the SAME table and engine, so the read-only guarantee is never forked. Enforcement by omission lives in `selectTools`/`TOOL_SPECS`; the adapter only wires config and the SDK `tool()` objects. `runner.ts` derives `structureNames` parallel to `projectDirs` (first window per dedupe key) and passes them to `assertScopedPath` (defect F1 wiring). |
+| `mcp/` | The stand-alone stdio MCP server: `server.ts` (buildServer + main, dynamic SDK import, `require.main` guard), `configEnv.ts` (pure env → ResolvedConfig adapter), `bin.ts` (the executable entry). | Phases 3–4: the Goose-facing twin of `toolsProvider.ts`. Same curated table, same runner; errors are ordinary text (no MCP `isError`) and truncation wording is LM Studio's verbatim — settled parity decisions (handoff §1). |
 
 ---
 
@@ -132,7 +143,7 @@ effective boundary = open ∩ allowedProjects − excludedProjects
 - **`allowedProjects` (item 10) is an optional narrowing:** empty (default) = every open project accessible, byte-for-byte the pivot behavior; non-empty narrows within the open set.
 - Both filter lists accept a project directory path OR its `.xcodeproj`/`.xcworkspace` path (both normalize to the same key). A mis-typed entry silently filters nothing — `xcode_projects` (which reports the effective boundary) is the verification.
 - **Filtered-empty:** projects ARE open but filters removed them all → every call that needs the boundary (including path-less tools — otherwise Xcode would answer from a filtered-out window) refuses with `noAccessibleProjectsError`. This check must test the RAW inventory (chat-M fix, §8).
-- **Nested-project blocklist:** `assertScopedPath` takes `blockedDirs` (open-but-filtered-out dirs). A candidate inside a blocked dir is refused even when it also lies inside an effective dir — otherwise an excluded `.xcodeproj` nested inside an accessible project folder would pass the prefix check and route to the deeper (excluded) workspace. Untestable without a nested-project fixture (code-level guarantee only).
+- **Nested-project blocklist:** `assertScopedPath` takes `blockedDirs` (open-but-filtered-out dirs). A candidate inside a blocked dir is refused even when it also lies inside an effective dir — otherwise an excluded `.xcodeproj` nested inside an accessible project folder would pass the prefix check and route to the deeper (excluded) workspace. Untestable without a nested-project fixture (code-level guarantee only; headless pins for the strip candidates' blocked-check live in `test/selfcheck.ts`).
 
 ---
 
@@ -148,17 +159,17 @@ effective boundary = open ∩ allowedProjects − excludedProjects
   - Required-but-missing upstream args → a self-diagnosing error naming them.
 - **`callBridge(name, args, routing)`** calls `doCall` (with `withTimeout`), then: tab-required error → recovery ladder; stale-session/dead-tab error → one reset-and-retry; otherwise rethrow.
 
-### 5.2 `toolsProvider.ts` — `run(spec, args, ctx)`
+### 5.2 `core/runner.ts` — `run(spec, args, ctx)` (extracted from toolsProvider.ts in Phase 1)
 
 The shared execution path for every tool:
 
 1. **Conditional inventory fetch.** If the call needs the boundary (has `pathArgs`, or `defaultPathToRoot`, or `labelSource`), fetch windows FRESH (`listWindows`). `documentation_search` (local) and `xcode_list_windows` (the listing itself) skip this — the bridge stays lazy for them.
-2. **Keep `rawWindows`**, then apply session filters (`applyProjectFilters`) → effective windows. `projectDirs = projectDirsFromWindows(effective)`.
+2. **Keep `rawWindows`**, then apply session filters (`applyProjectFilters`) → effective windows. `projectDirs = projectDirsFromWindows(effective)`. Alongside it, derive **`structureNames`** — Xcode's project-structure name per project (`structureNameFromWorkspace`, first window per dedupe key, parallel to `projectDirs`) — the defect-F1 wiring (§7 fact 3).
 3. **Filters active:** compute `blockedDirs` from `rawWindows`; if `rawWindows.length > 0 && windows.length === 0` → throw `noAccessibleProjectsError` (the chat-M fix — this must read the RAW list; see §8).
 4. **Fan-out check:** `spec.fanOut && !modelSuppliedPath && projectDirs.length >= 2` → `runFanOut(...)` and return. (`modelSuppliedPath` is judged on the ORIGINAL args.)
-5. **Scope path args:** each supplied path → `assertScopedPath(v, projectDirs, blockedDirs)` → rewritten to absolute (`SEND_ABSOLUTE_PATHS`) or project-relative. Omitted path + `defaultPathToRoot` → default to `projectDirs[0]` (first EFFECTIVE project; needed because upstream `XcodeLS` requires `path`).
+5. **Scope path args:** each supplied path → `assertScopedPath(v, projectDirs, blockedDirs, structureNames)` → rewritten to absolute (`SEND_ABSOLUTE_PATHS`) or project-relative. Omitted path + `defaultPathToRoot` → default to `projectDirs[0]` (first EFFECTIVE project; needed because upstream `XcodeLS` requires `path`).
 6. **Routing:** `explicitPath` = the scoped path of the first model-supplied path arg (explicitness judged on ORIGINAL args, not the defaulted `safe` copy); `fallbackPath = projectDirs[0]`.
-7. **`mapArgs` → `callBridge`** (as §5.1).
+7. **`mapArgs` → `callBridge`** as §5.1.
 8. **Truncate** (`truncateResult`), then **annotate** if `labelSource`: `routeCall(routing)` (a separate fresh listing, annotation-only, never throws) → `annotateRoute` → prepend the label/note lines. Annotation is ADDITIVE and never gates anything; it can only under-claim (UNKNOWN), never mis-claim. Xcode errors are NOT labeled.
 9. **Errors:** `PathError` messages pass through verbatim; everything else → `friendlyError` (actionable mappings + the two-item checklist suffix).
 
@@ -185,7 +196,7 @@ The shared execution path for every tool:
 | `get_build_log` | `GetBuildLog` | `enableBuildLog` | labeled; arg-less → `parameters: {}` |
 | `get_test_list` | `GetTestList` | `enableTestList` | labeled; arg-less → `parameters: {}` |
 | `list_navigator_issues` | `XcodeListNavigatorIssues` | `enableNavigatorIssues` | labeled; arg-less → `parameters: {}` |
-| `refresh_file_issues` | `XcodeRefreshCodeIssuesInFile` | `enableNavigatorIssues` | labeled; see residual §9.1(b) |
+| `refresh_file_issues` | `XcodeRefreshCodeIssuesInFile` | `enableNavigatorIssues` | labeled; residual §9.1(b) |
 | `render_preview` | `RenderPreview` | `enableRenderPreview` | EXECUTES view code — off by default; labeled |
 | `xcode_list_windows` | `XcodeListWindows` | `showWindowTool` | debug; RAW output, deliberately unlabeled so it stays byte-comparable with pinned captures |
 
@@ -199,13 +210,11 @@ The shared execution path for every tool:
 
 ## 7. Xcode facts that shaped the code (hard-won observations)
 
-These are the empirical facts the code is built around. Each was captured live during development; they are the "why" behind the less obvious code. If behavior ever seems wrong, check these first.
-
 1. **`XcodeListWindows` direct response shape (PINNED).** A single JSON object with one `message` key; its value is the echo line(s) `* tabIdentifier: <id>, workspacePath: <path>` (+ trailing newline), JSON-string-escaped (`\/` for every `/`). Multi-window: one echo line per window, same `message`. Example (shape; tab ids vary per session):
-   `{"message":"* tabIdentifier: windowtab-XXXX, workspacePath: \/Users\/...\/Project.xcodeproj\n"}`
+   `{"message":"* tabIdentifier: windowtab-XXXX, workspacePath: \/Users\/woody\/...\/Project.xcodeproj\n"}`
    The error-ECHO shape (plain lines, no escaping) is still handled — the line regex + sanitizer cover it. `xcode_list_windows` is deliberately unannotated so its raw output stays byte-comparable with this capture.
 2. **The `.xcodeproj` can sit INSIDE the project folder** (`…/Hollins Orders/Hollins Orders.xcodeproj`), while Xcode's project-structure paths are relative to the folder's PARENT. This is why the matcher tests the containing-directory candidate (§5.3) and why `resolveBases` includes parent dirs.
-3. **Xcode's file tools RETURN "project structure" paths** (relative to the directory containing the project folder, e.g. `ProjectName/Sources/File.swift`) **but ACCEPT absolute paths** that map into the project (Xcode echoes "use the project structure path…" and serves the content anyway). Hence `SEND_ABSOLUTE_PATHS = true` is the deliberate addressing scheme, and result→argument round-trips are structural (the guard resolves result paths against project dirs AND their parents, preferring the candidate that exists on disk).
+3. **Xcode's file tools RETURN "project structure" paths but ACCEPT absolute paths** that map into the project (Xcode echoes "use the project structure path…" and serves the content anyway). Hence `SEND_ABSOLUTE_PATHS = true` is the deliberate addressing scheme. **The structure-path grammar (established live 2026-12-13, defect F1):** a structure path = `<project name>/<path relative to the directory CONTAINING the .xcodeproj/.xcworkspace>`, where the project name = the workspace file's basename minus its extension (e.g. `TestApp` for `…/testapp-ios-app/TestApp.xcodeproj`) — NOT necessarily the containing dir's basename, and NOT the plugin's display name (`projectName()` = the containing-dir basename). `SEND_ABSOLUTE_PATHS = true` keeps addressing structural, and result→argument round-trips are structural in BOTH layouts: the guard resolves result paths against project dirs AND their parents, preferring the candidate that exists on disk — which reconstructs a structure path ONLY when the project name equals the containing dir's basename (the "project inside the project folder" layout). When they differ (the testapp-ios-app layout), the project-dir base DOUBLES the name segment and the parent base lands outside the project (defect F1 — grep/glob results could not be read back verbatim). The F1 fix adds the structure-name candidates to `assertScopedPath` (option A2: for inputs starting with `<structureName>/`, strip the prefix and resolve the remainder against the containing dir; tried AFTER the existing bases, BEFORE the not-yet-existing fallback; same inside/blocked/exists checks). Known accepted A2 ambiguity: when BOTH readings of an input exist on disk (a nested dir of the same name as the project), the existing bases win the tie-break. Headless pins in `test/selfcheck.ts`; live pin SR10 in TESTING.md §2.
 4. **`tabIdentifier` is enforced at RUNTIME even when the cached schema doesn't list it as required** (Xcode 26.3). Wording varies by version/context ("tabIdentifier is required for this action" / "A valid tabIdentifier is required. Choose from the following open windows: …") — `isTabRequiredError` matches observed phrasings, not one exact string. Xcode's error text enumerates the open windows, which is also a parse source.
 5. **With multiple windows open, Xcode may silently route calls to the frontmost window** (wrong-project results). This is what the strict routing gate + labeling exist to prevent.
 6. **Tab ids are session-specific** (`windowtab-…` changes when Xcode restarts). Never trust/pin them; the window inventory is always fetched fresh.
@@ -214,12 +223,11 @@ These are the empirical facts the code is built around. Each was captured live d
 9. **The Xcode version used in testing enforced one window per project** (File > Open…, `open`, and symlink spellings all focused the existing window) — the duplicate-window branch is therefore code-level-verified only.
 10. **Casing quirks are absorbed** by realpath canonicalization (e.g. parent `Lightbox` vs project folder `LightBox` on a case-insensitive volume).
 11. **`XcodeRefreshCodeIssuesInFile` rejected a valid absolute path that `XcodeRead` accepts** (see §9.1(b)) — a tool-specific path-handling difference, not a plugin bug.
+12. **`xcode_ls` entries are names RELATIVE TO THE LISTED DIRECTORY** (verified live in both layouts, session 4) — NOT structure paths, and they do NOT round-trip verbatim (a bare entry misroutes via the guard's not-yet-existing fallback; TESTING.md §2 SR4 note / defect F2). The ls result's `path` field + Xcode's message DO hand the model the listed directory's structure path — that is the round-trippable form.
 
 ---
 
 ## 8. Design invariants (do not regress)
-
-These are the decisions that must survive any refactor. Each is enforced in code and was verified live; breaking one re-opens a defect that was already fixed.
 
 1. **Enforcement by omission.** Gated tools never enter the returned array; write/execute tools are never mapped at all.
 2. **`tabIdentifier` is never model-visible**, and an UNDECLARED parameter is never force-injected (the bridge may strip/reject it). Reactive recovery covers undeclared runtime enforcement.
@@ -234,6 +242,7 @@ These are the decisions that must survive any refactor. Each is enforced in code
 11. **Fan-out iterates the EFFECTIVE boundary** (filtered inventory) and dedupes per unique project; one project's failure is reported inline and never sinks the fan-out.
 12. **The filtered-empty refusal and `blockedDirs` must test the RAW inventory** (chat-M fix). If you touch `run()`, verify these read `rawWindows`, not the filtered list.
 13. **The guard's refusal behavior/wording is keep-as-is.** It passed every live run; the pivot changed only its reference set (roots → open projects) and the boundary noun.
+14. **The structure-name strip candidates never widen the boundary** (defect F1 fix). They are prefix-checked against every canonical project dir, blocked-checked, and existence-checked exactly like every other candidate; stripping only removes the project-name segment, so a candidate stays strictly inside the project dir. They run AFTER the existing bases and BEFORE the firstInside fallback (option A2 — zero behavior change where an existing base resolves), and a nonexistent strip candidate is NOT adopted as the fallback. If you touch `assertScopedPath`, re-run the `test/selfcheck.ts` pathGuard section — it pins both the fix and these invariants (including the A2 ambiguity tie-break).
 
 ---
 
@@ -242,7 +251,7 @@ These are the decisions that must survive any refactor. Each is enforced in code
 ### 9.1 Optional residuals (batch for a future edit batch; each needs explicit user confirmation)
 
 - **(a) Zero-match grep sentinel in fan-out.** `fanOut.summarizeResult`'s count-0 branch fires only when the file list is empty, but `XcodeGrep`'s zero-match result puts `"No matches found"` in `results` (§7 fact 7), so the segment reads `* <Name> — 0 matches: No matches found`. Cosmetic, bounded, no leak. One-line fix candidate: filter the sentinel from `files`, or treat `matchCount === 0` as an empty file list. **NOT applied.**
-- **(b) `refresh_file_issues` path-handling anomaly.** On a path `xcode_read` accepts, `XcodeRefreshCodeIssuesInFile` returned an Xcode-side "File not found in project structure" for the correct resolved absolute path. The plugin's resolution is right; this tool apparently rejects absolute paths that `XcodeRead` tolerates (may expect a project-structure-relative path). Candidate fix: route path-bearing gated tools that reject absolute paths through a project-structure-relative form, or capture `XcodeRefreshCodeIssuesInFile`'s live schema to confirm the expectation. **Recorded, not fixed.**
+- **(b) `refresh_file_issues` path-handling anomaly.** On a path `xcode_read` accepts, `XcodeRefreshCodeIssuesInFile` returned an Xcode-side "File not found in project structure" for the correct resolved absolute path. The plugin's resolution is right; this tool apparently rejects absolute paths that `XcodeRead` tolerates (may expect a project-structure-relative path). Candidate fix: route path-bearing gated tools that reject absolute paths through a project-structure-relative form, or capture `XcodeRefreshCodeIssuesInFile`'s live schema to confirm the expectation. **Recorded, not fixed.** (Note: the defect-F1 fix does NOT change what is sent upstream — still absolute paths under `SEND_ABSOLUTE_PATHS = true` — so this residual is unaffected.)
 
 ### 9.2 Deliberately-untestable branches (documented, NOT failures)
 
@@ -252,9 +261,9 @@ These need environments the test setup can't produce; they are code-level-verifi
 - `mapArgs`' task-2 refusal as the FIRST observable (needs a mid-call window-set change between the guard's listing and the gate's listing — a rare race; the guard normally fires first with the boundary wording).
 - `SEND_ABSOLUTE_PATHS = false` branch (the flag stays true).
 - The item-11 duplicate-window branch (the tested Xcode enforces one window per project).
-- The nested-project `blockedDirs` refusal (needs a nested-project fixture).
-- The fan-out per-project "search failed" inline branch (no project failed in testing).
-- The "several windows are open" / "default root matched no open window" note variants (need distinct projects sharing a display name / an unmatched default root).
+- The nested-project `blockedDirs` refusal — needs a nested-project fixture.
+- The fan-out per-project "search failed" inline branch — no project failed in testing.
+- The "several windows are open" / "default root matched no open window" note variants — need distinct projects sharing a display name / an unmatched default root.
 
 ### 9.3 Publishing (gated on explicit user direction — NOT started)
 
@@ -276,7 +285,7 @@ The discipline: observable wordings are compared byte-for-byte across sessions, 
 
 ## 11. History documents map
 
-The development history lives in the parent `LMStudio/` directory. **The addendum chain is a "supersedes" sequence — the latest addendum is the canonical state; earlier ones are the implementation/history record.** Read this section only when you need the backstory. The reusable parts of this history — the verification suites and pinned baselines — have been extracted into `TESTING.md` (same directory); treat the chain below as the historical record and TESTING.md as the forward-looking testing reference.
+The development history lives in the parent `LMStudio/` directory. **The addendum chain is a "supersedes" sequence — the latest addendum is the canonical state; earlier ones are the implementation/history record.** Read this section only for the backstory. The reusable parts of this history — the verification suites and pinned baselines — have been extracted into `TESTING.md` (same directory); treat the chain below as the historical record and TESTING.md as the forward-looking testing reference.
 
 | File | Role |
 |---|---|
@@ -301,8 +310,9 @@ Before shipping any change:
 - [ ] Edits batched (each edit unloads the current chat → fresh chat needed to test).
 - [ ] `bridge.ts` `withTimeout` still in ORIGINAL form (if touched).
 - [ ] `run()` filtered-empty check + `blockedDirs` still read `rawWindows` (if touched).
+- [ ] `run()` still derives `structureNames` parallel to `projectDirs` and passes it to `assertScopedPath` (if touched — defect-F1 wiring; §8 invariant 14).
 - [ ] Read-back diffed against the pre-write backup — unchanged sections byte-identical.
-- [ ] Bundle grepped: new markers present, known-bad fragments absent, invariants intact (`parameters: {}` ×5, `labelSource: true` ×9, sanitizer/matcher/routing markers) — marker lists in TESTING.md §6.
+- [ ] Bundle grepped: new markers present, known-bad fragments absent, invariants intact (`parameters: {}` ×5, `labelSource: true` ×9, sanitizer/matcher/routing markers, `structureNameFromWorkspace`) — marker lists in TESTING.md §6.
 - [ ] No window cache reintroduced; no undeclared-param force-injection; no roots config re-added.
 - [ ] Invariants §8 respected; untestable branches §9.2 / TESTING.md §5 not mistaken for bugs.
 - [ ] Any changed observable wording updated in TESTING.md §4 (and what it superseded recorded).
