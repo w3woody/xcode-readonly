@@ -1,4 +1,4 @@
-import type { ZodTypeAny } from "zod";
+import type { ZodType } from "zod";
 
 /**
  * Client-agnostic resolved configuration.
@@ -96,7 +96,7 @@ export interface ToolSpec {
   name: string;
   description: (config: ResolvedConfig) => string;
   /** zod parameter schemas; `{}` (required, not omitted) for arg-less tools */
-  parameters: Record<string, ZodTypeAny>;
+  parameters: Record<string, ZodType>;
   /** if set, the tool is registered only when this toggle is true */
   gatedBy?: ToggleKey;
   /** standard execution via the run() pipeline (absent for xcode_projects) */

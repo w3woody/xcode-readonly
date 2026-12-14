@@ -608,24 +608,41 @@ export function projectName(w: WindowEntry): string {
  * the bridge exposes no frontmost indicator, so the deterministic lenient
  * pick stands.)
  */
-function pickWindowFor(windows: WindowEntry[], routing?: TabRouting): string | null {
+export function pickWindowFor(windows: WindowEntry[], routing?: TabRouting): string | null {
   if (windows.length === 0) return null;
   const explicit = routing?.explicitPath;
   if (explicit && explicit.length > 0) {
-    const matches = windows
-      .filter((w) => pathMatches(explicit, w.workspacePath))
-      .map((w) => ({ w, depth: normalizeForMatch(w.workspacePath).length }))
-      .sort((a, b) => b.depth - a.depth);
-    if (matches.length === 0) return null;
-    return matches[0].w.tabIdentifier;
+    return bestMatch(windows, explicit);
   }
   if (windows.length === 1) return windows[0].tabIdentifier;
   const hint = routing?.fallbackPath;
   if (hint && hint.length > 0) {
-    const match = windows.find((w) => pathMatches(hint, w.workspacePath));
-    if (match) return match.tabIdentifier;
+    return bestMatch(windows, hint);
   }
   return null;
+}
+
+/**
+ * Best-matching window for `hint`, or null when none matches (nested-projects
+ * fix, 2026-12-14). Ranking: windows that CONTAIN the hint (tier 0) beat
+ * windows the hint merely relates to loosely (tier 1: the hint is an
+ * ancestor of the workspace, or a file beside it); within a tier the deepest
+ * matching workspace candidate wins; full ties keep inventory order (stable
+ * sort — the duplicate-window policy, see canonicalProjectDir).
+ *
+ * Before this fix the sort key was workspace depth alone, so with one project
+ * nested in another's tree (`Repo/Outer.xcodeproj` + `Repo/Sub/Inner.xcodeproj`)
+ * every hint at or near the outer root — including fan-out's own
+ * `explicitPath = Repo` — also loosely matched the deeper inner workspace and
+ * was routed to it. The lenient branch used first-match and so depended on
+ * inventory order for the same overlap.
+ */
+function bestMatch(windows: WindowEntry[], hint: string): string | null {
+  const ranked = windows
+    .map((w) => ({ w, score: matchScore(hint, w.workspacePath) }))
+    .filter((m): m is { w: WindowEntry; score: MatchScore } => m.score !== null)
+    .sort((a, b) => a.score.tier - b.score.tier || b.score.depth - a.score.depth);
+  return ranked.length > 0 ? ranked[0].w.tabIdentifier : null;
 }
 
 /** First string-valued path-ish argument — best-effort tab hint fallback. */
@@ -657,13 +674,26 @@ function hintFromArgs(args: Record<string, unknown>): string | undefined {
  * routing falsely refused them (chat-G step 3). The containing-directory
  * candidate is the project dir itself, which contains those files.
  */
-function pathMatches(hint: string, workspacePath: string): boolean {
+interface MatchScore {
+  /** 0 = hint is the workspace dir or inside it; 1 = looser tolerant match. */
+  tier: 0 | 1;
+  /** Length of the best matching normalized candidate (deeper = more specific). */
+  depth: number;
+}
+
+function matchScore(hint: string, workspacePath: string): MatchScore | null {
   const h = normalizeForMatch(hint);
-  if (h.length === 0) return false;
+  if (h.length === 0) return null;
+  let best: MatchScore | null = null;
   for (const w of workspaceCandidates(workspacePath)) {
-    if (matchesOneWorkspace(h, w)) return true;
+    const m = matchesOneWorkspace(h, w);
+    if (m === null) continue;
+    const score: MatchScore = { tier: m, depth: w.length };
+    if (!best || score.tier < best.tier || (score.tier === best.tier && score.depth > best.depth)) {
+      best = score;
+    }
   }
-  return false;
+  return best;
 }
 
 /**
@@ -688,18 +718,24 @@ function workspaceCandidates(workspacePath: string): string[] {
   return out;
 }
 
-/** Tolerant single-workspace comparison (bidirectional prefix + file-vs-dir parent check). */
-function matchesOneWorkspace(h: string, w: string): boolean {
-  if (w.length === 0) return false;
-  if (h === w) return true;
-  if (w.startsWith(h + "/")) return true; // workspace lives inside hinted dir (root/dir hint)
-  if (h.startsWith(w + "/")) return true; // hinted path lives inside workspace dir
+/**
+ * Tolerant single-workspace comparison (bidirectional prefix + file-vs-dir
+ * parent check). Returns the match tier (see MatchScore), or null for no
+ * match: 0 when the hint IS the workspace dir or lies inside it, 1 for the
+ * looser forms (workspace lives inside the hinted dir — a root/dir hint — or
+ * inside the hinted file's parent dir). Tier 1 is what overlaps between
+ * nested projects, so bestMatch ranks it below any tier-0 owner.
+ */
+function matchesOneWorkspace(h: string, w: string): 0 | 1 | null {
+  if (w.length === 0) return null;
+  if (h === w) return 0;
+  if (h.startsWith(w + "/")) return 0; // hinted path lives inside workspace dir
+  if (w.startsWith(h + "/")) return 1; // workspace lives inside hinted dir (root/dir hint)
   const hDir = h.includes("/") ? h.slice(0, h.lastIndexOf("/")) : "";
-  if (hDir.length > 0) {
-    // file hint: compare its parent-dir (e.g. project root holding the file)
-    return hDir === w || w.startsWith(hDir + "/") || hDir.startsWith(w + "/");
-  }
-  return false;
+  // file hint: its parent dir contains the workspace (hDir === w and
+  // hDir inside w are already covered by the tier-0 prefix test above)
+  if (hDir.length > 0 && w.startsWith(hDir + "/")) return 1;
+  return null;
 }
 
 /**

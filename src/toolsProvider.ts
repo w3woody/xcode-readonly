@@ -1,4 +1,5 @@
-import { tool, type ToolsProviderController } from "@lmstudio/sdk";
+import { rawFunctionTool, type ToolsProviderController } from "@lmstudio/sdk";
+import { z } from "zod";
 import { configSchematics } from "./config";
 import { createRunner } from "./core/runner";
 import { selectTools } from "./core/toolSpecs";
@@ -51,14 +52,30 @@ export async function toolsProvider(ctl: ToolsProviderController) {
   const runner = createRunner(config);
 
   return selectTools(config).map((spec) =>
-    tool({
-      name: spec.name,
-      description: spec.description(config),
-      parameters: spec.parameters,
-      implementation: (args, ctx) =>
-        spec.isProjectsReport
-          ? runner.runProjectsReport(ctx)
-          : runner.run(spec.runSpec!, args, ctx),
-    }),
+    {
+      // zod 4 schemas can't go through LM Studio's tool(): it wraps them in
+      // its own bundled zod 3 (z.object) and zod-to-json-schema, which yields
+      // an empty JSON schema and throws on every parse. So convert with zod 4's
+      // native toJSONSchema and validate with zod 4 ourselves.
+      const schema = z.object(spec.parameters);
+      // draft-7 + output mode reproduces what zod-to-json-schema emitted
+      // under zod 3 (incl. additionalProperties: false), so the model sees
+      // the same tool definitions as before.
+      const parametersJsonSchema = z.toJSONSchema(schema, { target: "draft-7" });
+      return rawFunctionTool({
+        name: spec.name,
+        description: spec.description(config),
+        parametersJsonSchema,
+        implementation: (params, ctx) => {
+          const parsed = schema.safeParse(params);
+          if (!parsed.success) {
+            throw new Error(`Failed to parse arguments for tool "${spec.name}":\n${z.prettifyError(parsed.error)}`);
+          }
+          return spec.isProjectsReport
+            ? runner.runProjectsReport(ctx)
+            : runner.run(spec.runSpec!, parsed.data, ctx);
+        },
+      });
+    },
   );
 }
