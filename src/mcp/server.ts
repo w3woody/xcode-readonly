@@ -39,7 +39,7 @@ import { envFlag, resolveConfigFromEnv } from "./configEnv";
 
 /** Advertised MCP server identity (keep SERVER_VERSION in sync with package.json). */
 export const SERVER_NAME = "xcode-readonly";
-export const SERVER_VERSION = "1.0.0";
+export const SERVER_VERSION = "1.0.1";
 
 /** Optional runner status sink (LM Studio parity: progress reporting). */
 export interface RunnerCtx {

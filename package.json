@@ -1,6 +1,6 @@
 {
   "name": "lms-plugin-xcode-readonly",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Read-only, toggle-gated access to Xcode's MCP bridge (xcrun mcpbridge) — as an LM Studio plugin and as a stand-alone stdio MCP server (Goose, MCP Inspector, …).",
   "main": "dist/index.js",
   "bin": {
