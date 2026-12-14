@@ -97,9 +97,9 @@ Xcode (project must be open; external-agent access enabled)
 ## Installation
 
 ```bash
-cd ~/Documents/LMStudio/plugins/xcode-readonly
+cd xcode-readonly   # your local clone of this repository
 npm install
-lms dev -i        # build + install into LM Studio; hot-reloads on code changes
+lms dev -i          # build + install into LM Studio; hot-reloads on code changes
 ```
 
 Then in LM Studio:
@@ -165,11 +165,11 @@ npx -y -p lms-plugin-xcode-readonly xcode-readonly
 throughout Phase 5 verification; TCC-safe by construction):**
 
 ```bash
-cd ~/Documents/LMStudio/plugins/xcode-readonly
-npm run build && npm pack            # → lms-plugin-xcode-readonly-1.0.0.tgz
+cd xcode-readonly                     # your local clone of this repository
+npm run build && npm pack             # → lms-plugin-xcode-readonly-1.0.0.tgz
 mkdir -p ~/.local/share/xcode-readonly-mcp
 cd ~/.local/share/xcode-readonly-mcp
-npm install ~/Documents/LMStudio/plugins/xcode-readonly/lms-plugin-xcode-readonly-1.0.0.tgz
+npm install /path/to/your/clone/xcode-readonly/lms-plugin-xcode-readonly-1.0.0.tgz
 ```
 
 **Registering the server in Goose — use the Goose UI (the verified method).**

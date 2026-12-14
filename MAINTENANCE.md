@@ -1,6 +1,6 @@
 # MAINTENANCE.md — xcode-readonly
 
-**Purpose of this document:** a maintenance handoff for the `xcode-readonly` LM Studio plugin — what the code does, why it's shaped the way it is, and the disciplines any change must follow. It distills the project's development history (chats A–P, kept in the parent `LMStudio/` directory) down to what a maintainer needs. The full development record remains in the handoff/addendum files listed in §11; read those only when you need the backstory behind a specific decision.
+**Purpose of this document:** a maintenance handoff for the `xcode-readonly` LM Studio plugin — what the code does, why it's shaped the way it is, and the disciplines any change must follow. It distills the project's development history (chats A–P, archived in `Archive.zip` at the repository root) down to what a maintainer needs. The full development record remains in the handoff/addendum files listed in §11; read those only when you need the backstory behind a specific decision.
 
 **Companion document:** `TESTING.md` (same directory) is the verification reference — regression suites, pinned baselines, and build-state checks. Read it before changing anything observable and after any change.
 
@@ -39,7 +39,7 @@ Xcode (project must be open; "Allow external agents to use Xcode tools" enabled)
 ### Build & run
 
 ```bash
-cd ~/Documents/LMStudio/plugins/xcode-readonly
+cd xcode-readonly   # your local clone of this repository
 npm install          # already done; node_modules/ present
 lms dev -i           # build + install into LM Studio; watcher hot-reloads on source edits
 ```
@@ -58,7 +58,7 @@ Settings-side changes are different: the tools provider rebuilds *between genera
 Full-file writes have repeatedly introduced silent semantic slips that esbuild compiled green. The mandatory discipline:
 
 1. **Batch related edits** — every edit unloads the current chat, so make all intended changes at once.
-2. **Read back and DIFF against the pre-write backup.** Backups are auto-captured to `~/Documents/LMStudio/.lmstudio-fs-backup/plugins/xcode-readonly/` on every write. Diff the re-read file against the backup: every unchanged section must be byte-identical; only the intended regions may differ. (A `withTimeout` slip in an *unchanged* section was only caught this way.)
+2. **Read back and DIFF against the pre-write backup.** Backups are auto-captured under `.lmstudio-fs-backup/` at the workspace root (currently `~/Development/AI/plugins/.lmstudio-fs-backup/xcode-readonly/`) on every write. Diff the re-read file against the backup: every unchanged section must be byte-identical; only the intended regions may differ. (A `withTimeout` slip in an *unchanged* section was only caught this way.)
 3. **Grep the rebuilt bundle** (`.lmstudio/dev.js`) for: (a) new markers PRESENT, (b) known-bad fragments ABSENT, (c) legacy invariants INTACT. Note esbuild renames locals (e.g. `text` → `text2`) — grep for the renamed form. The full marker lists are in TESTING.md §6.
 4. **Verify WHICH VARIABLE a condition reads**, not just line presence. A chat-M defect was an unsatisfiable guard condition (`windows.length > 0 && projectDirs.length === 0` — both derived from the same filtered list) that line-presence checks passed but live verification caught as dead code.
 5. Pin any new observable wording/behavior as a baseline in TESTING.md §4 (and record what it superseded).
@@ -76,7 +76,7 @@ Full-file writes have repeatedly introduced silent semantic slips that esbuild c
 ### Live-test prerequisites
 
 - Xcode running with the test project(s) open; **Settings → Intelligence → Model Context Protocol → "Allow external agents to use Xcode tools"** enabled.
-- Test projects used throughout development: **Hollins Orders** (`/Users/woody/Development/hollins/HollinsWeb2/HollinsOrdersSwiftUI/Hollins Orders`) and **LightBox** (`/Users/woody/Development/Lightbox/LightBox`); **testapp-ios-app** (`/Users/woody/Development/testapp/testapp-ios-app`) — the layout where Xcode's project name (`TestApp`, from `TestApp.xcodeproj`) ≠ the containing dir's basename (`testapp-ios-app`); the defect-F1 fixture (structure-path round-trip, §7 fact 3). `/Users/woody/Documents/LMStudio/unallowed` served as an out-of-boundary probe directory.
+- Test projects used throughout development: **Hollins Orders** (`/Users/woody/Development/hollins/HollinsWeb2/HollinsOrdersSwiftUI/Hollins Orders`) and **LightBox** (`/Users/woody/Development/Lightbox/LightBox`); **testapp-ios-app** (`/Users/woody/Development/testapp/testapp-ios-app`) — the layout where Xcode's project name (`TestApp`, from `TestApp.xcodeproj`) ≠ the containing dir's basename (`testapp-ios-app`); the defect-F1 fixture (structure-path round-trip, §7 fact 3). `/Users/woody/Development/AI/plugins/unallowed` served as an out-of-boundary probe directory.
 - Tab ids (`windowtab-…`) are **session-specific** — they change when Xcode restarts. Never pin them; pin shapes/wordings.
 
 ---
@@ -84,7 +84,7 @@ Full-file writes have repeatedly introduced silent semantic slips that esbuild c
 ## 3. Architecture — file map
 
 ```
-plugins/xcode-readonly/
+xcode-readonly/
   manifest.json      # {"type":"plugin","runner":"node","owner":"w3woody","name":"xcode-readonly","revision":1}
   package.json       # dual entry: main dist/index.js (LM Studio) · bin dist/mcp/bin.js (stdio MCP server).
                      # dependencies: @modelcontextprotocol/sdk ^1.0.0 · zod 3.25.76 (pinned, like zexigh's) — everything the MCP path imports.
@@ -285,7 +285,7 @@ The discipline: observable wordings are compared byte-for-byte across sessions, 
 
 ## 11. History documents map
 
-The development history lives in the parent `LMStudio/` directory. **The addendum chain is a "supersedes" sequence — the latest addendum is the canonical state; earlier ones are the implementation/history record.** Read this section only for the backstory. The reusable parts of this history — the verification suites and pinned baselines — have been extracted into `TESTING.md` (same directory); treat the chain below as the historical record and TESTING.md as the forward-looking testing reference.
+The development history (the addendum chain below + the chat transcripts) is archived in `Archive.zip` at the repository root — the files listed below are no longer in the working tree. **The addendum chain is a "supersedes" sequence — the latest addendum is the canonical state; earlier ones are the implementation/history record.** Read this section only for the backstory. The reusable parts of this history — the verification suites and pinned baselines — have been extracted into `TESTING.md` (same directory); treat the chain below as the historical record and TESTING.md as the forward-looking testing reference.
 
 | File | Role |
 |---|---|

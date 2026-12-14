@@ -1,6 +1,6 @@
 # TESTING.md — xcode-readonly
 
-**Purpose of this document:** the verification reference for the `xcode-readonly` LM Studio plugin — how to test it, what the standing regression checks are, the per-feature suites, and the **pinned baselines** (byte-exact wordings and known payloads) that regression runs compare against. It extracts and consolidates the verification procedures that were developed across the project's chat history (kept in the parent `LMStudio/` directory) into a single forward-looking document.
+**Purpose of this document:** the verification reference for the `xcode-readonly` LM Studio plugin — how to test it, what the standing regression checks are, the per-feature suites, and the **pinned baselines** (byte-exact wordings and known payloads) that regression runs compare against. It extracts and consolidates the verification procedures that were developed across the project's chat history (archived in `Archive.zip` at the repository root) into a single forward-looking document.
 
 Companion documents: **`MAINTENANCE.md`** (what the code does and why — read that first) and the `README.md` (user-facing behavior). This file is the "how do I know it still works" reference.
 
@@ -25,7 +25,7 @@ These rules were established the hard way (a misfired or paraphrased call once i
   - **Hollins Orders** — `/Users/woody/Development/hollins/HollinsWeb2/HollinsOrdersSwiftUI/Hollins Orders` (a SwiftUI app; `.xcodeproj` sits INSIDE the project folder).
   - **LightBox** — `/Users/woody/Development/Lightbox/LightBox` (note the casing quirk: parent `Lightbox`, project folder `LightBox`).
   - **testapp-ios-app** — `/Users/woody/Development/testapp/testapp-ios-app` (NOTE the layout quirk: the `.xcodeproj` sits at the REPO ROOT, so Xcode's project name — `TestApp`, from `TestApp.xcodeproj` — ≠ the containing dir's basename `testapp-ios-app`. This is the defect-F1 fixture: structure paths from its grep/glob results look like `TestApp/TestApp/Sound ID/SoundLibraryView.swift`, and the round-trip only works if the guard implements Xcode's structure-path grammar — option A2, session 4. The plugin's DISPLAY name for this project is `testapp-ios-app`, NOT `TestApp`.)
-  - An **out-of-boundary probe** directory (development used `/Users/woody/Documents/LMStudio/unallowed/task2-probe/missing-file.swift` — a deliberately nonexistent path).
+  - An **out-of-boundary probe** directory (development used `/Users/woody/Development/AI/plugins/unallowed/task2-probe/missing-file.swift` — a deliberately nonexistent path).
   - Known payloads for byte-comparison: `Hollins Orders/Network/Authenticate/TokenStore.swift` = **70 lines / 2,224 bytes**; `LightBox/LightBox/ContentView.swift` = **25 lines / 390 bytes**; `LightBox/LightBox/LightBoxApp.swift` = **18 lines / 227 bytes**. Hollins `**/*.swift` glob = **34 matches**; Hollins ls = **40 entries**; LightBox ls = **10 entries**; grep `KeychainTokenStore` = **2 matches** (`TokenStore.swift` + `AutenticationModel.swift`). TestApp fixture: `testapp-ios-app/TestApp/Sound ID/SoundLibraryView.swift` exists (SwiftUI view; large — char-capped, do NOT pin byte counts; its structure-path form is the SR10 round-trip input).
 
 ### Suite protocol
@@ -316,4 +316,4 @@ If a known-bad fragment appears or a current marker is missing, the build is sta
 
 ## 7. Relationship to the history
 
-The suites above were developed and verified across the project's chat history (chats D–P), which is kept in the parent `LMStudio/` directory (the handoff chain and verification prompts). Those records contain the full verbatim transcripts and the defect archaeology behind each check. This file is the forward-looking distillation: the procedures and baselines a maintainer needs, without the chat-by-chat narrative. See `MAINTENANCE.md` §11 for the history-document map.
+The suites above were developed and verified across the project's chat history (chats D–P), which is archived in `Archive.zip` at the repository root (the handoff chain and verification prompts). Those records contain the full verbatim transcripts and the defect archaeology behind each check. This file is the forward-looking distillation: the procedures and baselines a maintainer needs, without the chat-by-chat narrative. See `MAINTENANCE.md` §11 for the history-document map.
